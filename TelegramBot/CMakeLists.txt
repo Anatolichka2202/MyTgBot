@@ -1,28 +1,34 @@
-﻿cmake_minimum_required(VERSION 3.15)
-project(TelegramBot)
-
+cmake_minimum_required(VERSION 3.16)
+project(MyTgBot LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_TOOLCHAIN_FILE "C:/vcpkg/scripts/buildsystems/vcpkg.cmake")
-
-find_package(Boost REQUIRED COMPONENTS system)
-find_package(OpenSSL REQUIRED)
-find_package(nlohmann_json REQUIRED)
-find_package(TgBot REQUIRED)
-target_link_libraries(bot PRIVATE TgBot::TgBot)
-
-add_executable(bot
-    src/bot.cpp
-    src/telegram_api.cpp
-)
-
-target_include_directories(bot PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-)
-
-target_link_libraries(bot PRIVATE
-    Boost::boost
-    Boost::system
-    OpenSSL::SSL
-    OpenSSL::Crypto
-    nlohmann_json::nlohmann_json
-)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+find_package(Boost 1.75 REQUIRED)
+find_package(CURL REQUIRED)
+# pkg-config carries transitive dependencies for static libcurl on Unix.
+if(UNIX AND NOT CMAKE_CROSSCOMPILING)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(PC_CURL QUIET IMPORTED_TARGET libcurl)
+    endif()
+endif()
+add_library(bot_core src/core.cpp src/telegram_api.cpp)
+target_include_directories(bot_core PUBLIC include)
+target_compile_definitions(bot_core PUBLIC BOOST_JSON_NO_LIB BOOST_JSON_STATIC_LINK)
+target_link_libraries(bot_core PUBLIC Boost::boost)
+if(TARGET PkgConfig::PC_CURL)
+    target_link_libraries(bot_core PUBLIC PkgConfig::PC_CURL)
+else()
+    target_link_libraries(bot_core PUBLIC CURL::libcurl)
+endif()
+if(MSVC)
+    target_compile_options(bot_core PUBLIC /utf-8)
+endif()
+add_executable(bot src/bot.cpp)
+target_link_libraries(bot PRIVATE bot_core)
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(bot_tests tests/core_tests.cpp)
+    target_link_libraries(bot_tests PRIVATE bot_core)
+    add_test(NAME bot_tests COMMAND bot_tests)
+endif()

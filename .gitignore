@@ -1,11 +1,19 @@
-# Local build output and personal IDE state
 build/
 build-*/
 cmake-build-*/
+out/
 CMakeCache.txt
 CMakeFiles/
+CMakeUserPresets.json
 *.user
 *.user.*
+.vs/
+.env
+.env.*
+!.env.example
+bot-state.json
+bot-state.json.tmp
+*.local.json
 __pycache__/
 *.py[cod]
 .qtc_clangd/

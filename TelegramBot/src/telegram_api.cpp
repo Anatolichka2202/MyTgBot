@@ -1,127 +1,73 @@
-﻿#include <telegram_api.hpp>
-#include <boost/beast/ssl.hpp>
-#include <iostream>
+#include "telegram_api.hpp"
+#include <boost/json/src.hpp>
+#include <curl/curl.h>
+#include <memory>
+#include <stdexcept>
+#include <utility>
 
 namespace telegram {
-
-    Bot::Bot(const std::string& token, const std::string& admin_chat_id)
-        : _token(token), _admin_chat_id(admin_chat_id) {
-    }
-
-    json Bot::makeApiRequest(const std::string& method, const json& params) {
-        namespace beast = boost::beast;
-        namespace http = beast::http;
-        namespace ssl = boost::asio::ssl;
-        using tcp = boost::asio::ip::tcp;
-
-        try {
-            // Подготовка HTTPS запроса
-            ssl::stream<tcp::socket> stream(_ioc, _ssl_ctx);
-            tcp::resolver resolver(_ioc);
-
-            // Устанавливаем соединение с api.telegram.org
-            auto const results = resolver.resolve("api.telegram.org", "443");
-            boost::asio::connect(stream.next_layer(), results);
-            stream.handshake(ssl::stream_base::client);
-
-            // Формируем HTTP-запрос
-            std::string target = "/bot" + _token + "/" + method;
-            http::request<http::string_body> req{ http::verb::post, target, 11 };
-            req.set(http::field::host, "api.telegram.org");
-            req.set(http::field::content_type, "application/json");
-            req.body() = params.dump();
-            req.prepare_payload();
-
-            // Отправка запроса
-            http::write(stream, req);
-
-            // Чтение ответа
-            beast::flat_buffer buffer;
-            http::response<http::dynamic_body> res;
-            http::read(stream, buffer, res);
-
-            // Закрытие соединения
-            beast::error_code ec;
-            stream.shutdown(ec); // Игнорируем ошибку закрытия
-
-            return json::parse(beast::buffers_to_string(res.body().data()));
-        }
-        catch (const std::exception& e) {
-            std::cerr << "Ошибка API: " << e.what() << std::endl;
-            return nullptr;
-        }
-    }
-
-    json Bot::getUpdates(int timeout, int offset) {
-        json params = {
-            {"timeout", timeout},
-            {"offset", offset}
-        };
-        return makeApiRequest("getUpdates", params);
-    }
-
-    bool Bot::sendMessage(const std::string& chat_id, const std::string& text) {
-        json params = {
-            {"chat_id", chat_id},
-            {"text", text}
-        };
-        auto response = makeApiRequest("sendMessage", params);
-        return response.contains("ok") && response["ok"].get<bool>();
-    }
-
-    bool Bot::checkMessage(const std::string& text, std::string& out_status) {
-        if (text.find("в пути") != std::string::npos) {
-            out_status = "в пути";
-            return true;
-        }
-        if (text.find("на месте") != std::string::npos) {
-            out_status = "на месте";
-            return true;
-        }
-        if (text.find("завтра") != std::string::npos) {
-            out_status = "завтра";
-            return true;
-        }
-        return false;
-    }
-
-    void Bot::sendDailyReport(const std::map<std::string, bool>& topic_status) {
-        std::string report = "Отчет:\n";
-        for (const auto& [topic, has_report] : topic_status) {
-            if (!has_report) {
-                report += "❌ " + topic + " — нет отписи\n";
-            }
-        }
-        sendMessage(_admin_chat_id, report);
-    }
-    void Bot::sendHelpMessage(const std::string& chat_id) {
-        std::string help_text =
-            "🤖 *Что я умею:*\n"
-            "/start - Показать это меню\n"
-            "/report - Запросить отчет вручную\n"
-            "/help - Справка\n\n"
-            "Я автоматически проверяю чаты на ключевые фразы:\n"
-            "• `в пути`\n"
-            "• `на месте`\n"
-            "• `завтра @username`";
-
-        json params = {
-            {"chat_id", chat_id},
-            {"text", help_text},
-            {"parse_mode", "Markdown"}
-        };
-        makeApiRequest("sendMessage", params);
-    }
-    void Bot::sendManualReportRequest(const std::string& chat_id) {
-        json params = {
-            {"chat_id", chat_id},
-            {"text", "Запрос отчета... Проверяю чаты."},
-            {"reply_markup", R"({
-            "keyboard": [[{"text": "Да, сформировать отчет"}]],
-            "resize_keyboard": true,
-            "one_time_keyboard": true
-        })"_json}
-        };
-        makeApiRequest("sendMessage", params);
-    }
-} // namespace telegram
+namespace {
+struct CurlGlobal {
+    CurlGlobal() { if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) throw std::runtime_error("curl init failed"); }
+    ~CurlGlobal() { curl_global_cleanup(); }
+};
+size_t receive(char* data, size_t size, size_t count, void* userdata) noexcept {
+    auto& out = *static_cast<std::string*>(userdata);
+    const auto bytes = size * count;
+    try {
+        if (bytes > 8 * 1024 * 1024 || out.size() > 8 * 1024 * 1024 - bytes) return 0;
+        out.append(data, bytes);
+        return bytes;
+    } catch (...) { return 0; }
+}
+}
+Bot::Bot(std::string token) : token_(std::move(token)) {
+    static CurlGlobal global;
+    if (token_.empty() || token_.find_first_not_of("0123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-") != std::string::npos)
+        throw std::runtime_error("Invalid BOT_TOKEN format");
+}
+json::value Bot::request(const std::string& method, const json::object& params, long timeout) {
+    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
+    if (!curl) throw std::runtime_error("curl handle init failed");
+    auto* raw = curl_slist_append(nullptr, "Content-Type: application/json");
+    if (!raw) throw std::runtime_error("curl header allocation failed");
+    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(raw, curl_slist_free_all);
+    const std::string url = "https://api.telegram.org/bot" + token_ + "/" + method;
+    const auto body = json::serialize(params);
+    std::string response;
+    auto* c = curl.get();
+    curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers.get());
+    curl_easy_setopt(c, CURLOPT_POST, 1L);
+    curl_easy_setopt(c, CURLOPT_POSTFIELDS, body.data());
+    curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, receive);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &response);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, timeout);
+    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
+    const auto rc = curl_easy_perform(c);
+    if (rc != CURLE_OK) throw std::runtime_error("Telegram transport error: " + std::to_string(static_cast<int>(rc)));
+    long status = 0;
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    boost::system::error_code ec;
+    auto parsed = json::parse(response, ec);
+    if (ec || !parsed.is_object()) throw std::runtime_error("Telegram returned invalid JSON");
+    const auto& obj = parsed.as_object();
+    auto ok = obj.if_contains("ok");
+    auto result = obj.if_contains("result");
+    if (status != 200 || !ok || !ok->is_bool() || !ok->as_bool() || !result)
+        throw std::runtime_error("Telegram API rejected " + method + " (HTTP " + std::to_string(status) + ")");
+    return *result;
+}
+json::array Bot::getUpdates(std::int64_t offset) {
+    return request("getUpdates", {{"offset", offset}, {"timeout", 15}, {"allowed_updates", json::array{"message"}}}, 30).as_array();
+}
+void Bot::sendMessage(std::int64_t chat, const std::string& text, std::int64_t thread) {
+    json::object params{{"chat_id", chat}, {"text", text}};
+    if (thread > 0) params["message_thread_id"] = thread;
+    request("sendMessage", params);
+}
+}
