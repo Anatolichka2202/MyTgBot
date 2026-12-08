@@ -23,7 +23,7 @@ size_t receive(char* data, size_t size, size_t count, void* userdata) noexcept {
 }
 Bot::Bot(std::string token) : token_(std::move(token)) {
     static CurlGlobal global;
-    if (token_.empty() || token_.find_first_not_of("0123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-") != std::string::npos)
+    if (token_.empty() || token_.find_first_not_of("0123456789:" "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-") != std::string::npos)
         throw std::runtime_error("Invalid BOT_TOKEN format");
 }
 json::value Bot::request(const std::string& method, const json::object& params, long timeout) {
