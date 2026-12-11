@@ -1,0 +1,20 @@
+name: OKO foundation
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  foundation:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PostgreSQL client headers
+        run: sudo apt-get update && sudo apt-get install -y libpq-dev
+      - name: Build and test foundation and legacy core
+        run: bash deploy/verify-foundation.sh build-foundation -DOKO_CHECK_LIBPQ=ON -DOKO_BUILD_LEGACY=ON -DBUILD_SERVER=OFF
+      - name: Build and test Python package
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install .
+          .venv/bin/python -m unittest discover -s integrations/python/tests -v

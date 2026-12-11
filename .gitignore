@@ -17,3 +17,6 @@ bot-state.json.tmp
 __pycache__/
 *.py[cod]
 .qtc_clangd/
+.venv/
+*.egg-info/
+dist/

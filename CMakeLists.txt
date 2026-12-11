@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.25)
+project(OKO LANGUAGES CXX)
+include(CTest)
+option(OKO_BUILD_LEGACY "Also build the existing MyTgBot" OFF)
+add_subdirectory(core)
+if(OKO_BUILD_LEGACY)
+    add_subdirectory(TelegramBot)
+endif()
